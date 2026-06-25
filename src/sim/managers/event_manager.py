@@ -120,12 +120,15 @@ class EventManager:
         rendered.content = render_observed_event(rendered, matched_observation)
         return rendered
 
-    def get_recent_events(self, limit: int = 100) -> List["Event"]:
+    def get_recent_events(self, limit: int = 100, max_month_stamp: Optional[int] = None) -> List["Event"]:
         """获取最近的事件（时间正序）。"""
         if self._storage:
-            return self._storage.get_recent_events(limit=limit)
+            return self._storage.get_recent_events(limit=limit, max_month_stamp=max_month_stamp)
         else:
-            return self._memory_events[-limit:]
+            events = self._memory_events
+            if max_month_stamp is not None:
+                events = [e for e in events if int(e.month_stamp) <= int(max_month_stamp)]
+            return events[-limit:]
 
     def get_events_by_avatar(self, avatar_id: str, *, limit: int = 50) -> List["Event"]:
         """获取角色相关的事件（时间正序）。"""
@@ -224,6 +227,7 @@ class EventManager:
         major_scope: Optional[str] = None,
         cursor: Optional[str] = None,
         limit: int = 100,
+        max_month_stamp: Optional[int] = None,
     ) -> tuple[List["Event"], Optional[str], bool]:
         """
         分页查询事件。
@@ -249,11 +253,16 @@ class EventManager:
                 major_scope=major_scope,
                 cursor=cursor,
                 limit=limit,
+                max_month_stamp=max_month_stamp,
             )
             return events, next_cursor, next_cursor is not None
         else:
             # 内存模式不支持完整分页，做轻量过滤后返回最近的。
             filtered_events = self._memory_events
+            if max_month_stamp is not None:
+                filtered_events = [
+                    e for e in filtered_events if int(e.month_stamp) <= int(max_month_stamp)
+                ]
             if avatar_id_pair:
                 id1, id2 = avatar_id_pair
                 filtered_events = [

@@ -157,6 +157,16 @@ class TestEventStorageQueries:
         assert events[1].content == "Event 2"
         assert events[2].content == "Event 1"
 
+    def test_get_events_with_max_month_stamp(self, event_storage):
+        """Test filtering out events newer than a loaded world snapshot."""
+        event_storage.add_event(make_event(100, 1, "Current event", ["a1"]))
+        event_storage.add_event(make_event(100, 2, "Future event", ["a1"]))
+
+        events, cursor = event_storage.get_events(limit=10, max_month_stamp=100 * 12)
+
+        assert cursor is None
+        assert [event.content for event in events] == ["Current event"]
+
     def test_get_events_by_avatar(self, event_storage):
         """Test filtering events by single avatar."""
         event_storage.add_event(make_event(100, 1, "Event A1 only", ["a1"]))

@@ -356,7 +356,9 @@ def get_world_state(
     recent_events: list[dict[str, Any]] = []
     event_manager = getattr(world, "event_manager", None)
     if event_manager:
-        recent_events = serialize_events_for_client(event_manager.get_recent_events(limit=50))
+        recent_events = serialize_events_for_client(
+            event_manager.get_recent_events(limit=50, max_month_stamp=int(world.month_stamp))
+        )
 
     return {
         "status": "ok",
@@ -512,6 +514,7 @@ def get_events_page(
         major_scope=major_scope,
         cursor=cursor,
         limit=limit,
+        max_month_stamp=int(world.month_stamp),
     )
     return {
         "events": serialize_events_for_client(events),

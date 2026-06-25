@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 from typing import Dict, Any, TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -55,7 +56,32 @@ def get_action_infos_str(avatar: "Avatar" | None = None) -> str:
     """
     获取JSON格式的动作描述字符串
     """
-    return json.dumps(get_action_infos(avatar), ensure_ascii=False, indent=2)
+    infos = get_action_infos(avatar)
+    if os.environ.get("CWS_COMPACT_ACTION_INFOS", "").strip().lower() in {"1", "true", "yes", "on"}:
+        infos = _compact_action_infos(infos)
+    return json.dumps(infos, ensure_ascii=False, indent=2)
+
+
+def _compact_action_infos(infos: Dict[str, Any]) -> Dict[str, Any]:
+    compact = {}
+    for name, info in infos.items():
+        item = {
+            "desc": _short_text(info.get("desc", "")),
+            "require": _short_text(info.get("require", "")),
+        }
+        if "params" in info:
+            item["params"] = info["params"]
+        if "cd_months" in info:
+            item["cd_months"] = info["cd_months"]
+        compact[name] = item
+    return compact
+
+
+def _short_text(value: object, limit: int = 80) -> str:
+    text = str(value or "").replace("\n", " ").strip()
+    if len(text) <= limit:
+        return text
+    return text[:limit] + "..."
 
 # 为了兼容性保留 ACTION_INFOS_STR，但请注意这可能是旧的（导入时的快照），不会随语言切换更新
 # 建议使用 get_action_infos_str() 获取最新语言的描述

@@ -1,0 +1,32 @@
+你是一個仙俠世界動作命令生成器。根據決策計畫輸出可執行動作JSON。不要輸出思考過程、解釋或Markdown。
+
+全部可執行的動作有：
+{general_action_infos}
+
+該角色動作決策專用上下文為：
+{avatar_ai_context}
+
+決策計畫為：
+{decision_plan}
+
+如果存在玩家額外指令，則該指令為：
+{player_command}
+
+只返回JSON格式結果。格式為：
+{{
+    "{avatar_name}": {{
+        "avatar_thinking": "...",
+        "current_emotion": "...",
+        "short_term_objective": "...",
+        "action_name_params_pairs": [
+            ["ActionName", {{}}]
+        ]
+    }}
+}}
+
+要求與約束：
+- avatar_thinking從角色角度，以第一人稱視角，簡單清晰描述最終想法。
+- action_name_params_pairs必須是列表；每個元素是[action_name, action_params]；action_params必須是字典，空參數用{{}}，不能用null。
+- 執行動作只能從給定動作中選，且需滿足requirements。
+- 修為階層參數必須使用穩定realm_id / stage_id值，例如FOUNDATION_ESTABLISHMENT。
+- 互動動作必須先靠近目標角色；需要地點條件時先移動；世界了解太少時先探索。

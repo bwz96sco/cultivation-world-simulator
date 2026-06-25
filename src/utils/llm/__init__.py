@@ -8,8 +8,11 @@ LLM 调用模块
 """
 
 from .client import (
+    LLMCallOptions,
     call_llm, 
     call_llm_json, 
+    call_llm_text_with_template,
+    call_llm_text_with_task_name,
     call_llm_with_template, 
     call_llm_with_task_name,
     test_connectivity
@@ -18,8 +21,11 @@ from .config import LLMMode, get_task_mode
 from .exceptions import LLMError, ParseError, ConfigError
 
 __all__ = [
+    "LLMCallOptions",
     "call_llm",
     "call_llm_json", 
+    "call_llm_text_with_template",
+    "call_llm_text_with_task_name",
     "call_llm_with_template",
     "call_llm_with_task_name",
     "test_connectivity",

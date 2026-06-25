@@ -33,6 +33,15 @@ def parse_json(text: str) -> dict:
             return obj
     except Exception:
         pass
+
+    # 策略3: 从模型的额外说明/思考文本中提取第一个可解析 JSON 对象
+    for candidate in _extract_json_objects(text):
+        try:
+            obj = json5.loads(candidate)
+            if isinstance(obj, dict):
+                return obj
+        except Exception:
+            continue
     
     # 失败
     raise ParseError(
@@ -48,3 +57,36 @@ def _extract_code_blocks(text: str) -> list[tuple[str, str]]:
     for lang, content in pattern.findall(text):
         blocks.append((lang.strip().lower(), content.strip()))
     return blocks
+
+
+def _extract_json_objects(text: str) -> list[str]:
+    """提取文本中的顶层 JSON 对象候选。"""
+    candidates: list[str] = []
+    for start, char in enumerate(text):
+        if char != "{":
+            continue
+        depth = 0
+        in_string = False
+        quote = ""
+        escaped = False
+        for index in range(start, len(text)):
+            current = text[index]
+            if in_string:
+                if escaped:
+                    escaped = False
+                elif current == "\\":
+                    escaped = True
+                elif current == quote:
+                    in_string = False
+                continue
+            if current in {'"', "'"}:
+                in_string = True
+                quote = current
+            elif current == "{":
+                depth += 1
+            elif current == "}":
+                depth -= 1
+                if depth == 0:
+                    candidates.append(text[start : index + 1])
+                    break
+    return candidates

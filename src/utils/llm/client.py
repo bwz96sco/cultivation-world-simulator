@@ -1,6 +1,8 @@
 """LLM 客户端核心调用逻辑"""
 
 import json
+import os
+import re
 import urllib.request
 import urllib.error
 import asyncio
@@ -72,6 +74,17 @@ class LLMFailureInfo:
     @property
     def is_config_required(self) -> bool:
         return self.kind in {LLMFailureKind.CONFIG_REQUIRED, LLMFailureKind.RATE_LIMITED}
+
+
+@dataclass(frozen=True)
+class LLMCallOptions:
+    """Per-call generation options for OpenAI-compatible local models."""
+
+    enable_thinking: bool | None = None
+    max_tokens: int | None = None
+    temperature: float | None = None
+    top_p: float | None = None
+    system_prompt: str | None = None
 
 
 def register_llm_failure_handler(handler: Callable[[str], Awaitable[None] | None] | None) -> None:
@@ -268,17 +281,53 @@ def _get_semaphore() -> asyncio.Semaphore:
     return _SEMAPHORE
 
 
-def _call_openai(config: LLMConfig, prompt: str) -> str:
+def _call_openai(config: LLMConfig, prompt: str, options: LLMCallOptions | None = None) -> str:
     """使用原生 urllib 调用 (OpenAI 兼容接口)"""
+    options = options or LLMCallOptions()
     headers = {
         "Content-Type": "application/json",
         "Authorization": f"Bearer {config.api_key}",
         "User-Agent": "CultivationWorldSimulator/1.0"
     }
+    system_prompt = options.system_prompt
+    if system_prompt is None:
+        system_prompt = (
+            "Output only one valid JSON object. "
+            "No thinking process, no markdown, no explanation outside JSON."
+        )
+    messages = [
+        {"role": "user", "content": prompt},
+    ]
+    if system_prompt:
+        messages.insert(0, {"role": "system", "content": system_prompt})
     data = {
         "model": config.model_name,
-        "messages": [{"role": "user", "content": prompt}]
+        "messages": messages,
     }
+    max_tokens = options.max_tokens
+    if max_tokens is None:
+        max_tokens_raw = os.environ.get("CWS_LLM_MAX_TOKENS", "512").strip()
+        try:
+            max_tokens = int(max_tokens_raw)
+        except ValueError:
+            max_tokens = 2048
+    if max_tokens > 0:
+        data["max_tokens"] = max_tokens
+    data["temperature"] = (
+        options.temperature
+        if options.temperature is not None
+        else float(os.environ.get("CWS_LLM_TEMPERATURE", "0.1"))
+    )
+    data["top_p"] = (
+        options.top_p
+        if options.top_p is not None
+        else float(os.environ.get("CWS_LLM_TOP_P", "0.8"))
+    )
+    enable_thinking = options.enable_thinking
+    if enable_thinking is None and os.environ.get("CWS_LLM_DISABLE_THINKING", "").strip().lower() in {"1", "true", "yes", "on"}:
+        enable_thinking = False
+    if enable_thinking is not None:
+        data["chat_template_kwargs"] = {"enable_thinking": enable_thinking}
 
     url = config.base_url
     if not url:
@@ -289,20 +338,22 @@ def _call_openai(config: LLMConfig, prompt: str) -> str:
         url = url.rstrip("/")
         url = f"{url}/chat/completions"
 
-    req = urllib.request.Request(
-        url,
-        data=json.dumps(data).encode("utf-8"),
-        headers=headers,
-        method="POST"
-    )
-
     try:
-        with urllib.request.urlopen(req, timeout=120) as response:
-            result = json.loads(response.read().decode("utf-8"))
-            return result["choices"][0]["message"]["content"]
-    except urllib.error.HTTPError as e:
-        error_body = e.read().decode("utf-8")
-        raise Exception(f"HTTP_{e.code}::{error_body}")
+        last_http_code = 0
+        last_http_body = ""
+        for _ in range(4):
+            try:
+                result = _post_openai_chat(url=url, data=data, headers=headers)
+                return result["choices"][0]["message"]["content"]
+            except urllib.error.HTTPError as e:
+                error_body = e.read().decode("utf-8")
+                last_http_code = e.code
+                last_http_body = error_body
+                retry_tokens = _context_retry_max_tokens(error_body, data.get("max_tokens"))
+                if retry_tokens is None:
+                    raise Exception(f"HTTP_{e.code}::{error_body}")
+                data["max_tokens"] = retry_tokens
+        raise Exception(f"HTTP_{last_http_code}::{last_http_body}")
     except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
         reason = getattr(e, "reason", str(e))
         raise Exception(f"NETWORK_ERROR::{reason}")
@@ -312,8 +363,36 @@ def _call_openai(config: LLMConfig, prompt: str) -> str:
         raise Exception(f"UNKNOWN_ERROR::{str(e)}")
 
 
-def _call_anthropic(config: LLMConfig, prompt: str) -> str:
+def _post_openai_chat(*, url: str, data: dict, headers: dict) -> dict:
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(data).encode("utf-8"),
+        headers=headers,
+        method="POST"
+    )
+    with urllib.request.urlopen(req, timeout=120) as response:
+        return json.loads(response.read().decode("utf-8"))
+
+
+def _context_retry_max_tokens(error_body: str, current_max_tokens: object) -> int | None:
+    current = int(current_max_tokens or 0)
+    if current <= 16 or "maximum context length" not in error_body:
+        return None
+    limit_match = re.search(r"maximum context length is (\d+) tokens", error_body)
+    input_match = re.search(r"(?:input tokens|parameter=input_tokens, value=)(\d+)", error_body)
+    if not limit_match or not input_match:
+        return None
+    limit = int(limit_match.group(1))
+    input_tokens = int(input_match.group(1))
+    retry_tokens = limit - input_tokens - 1
+    if retry_tokens < 16:
+        return None
+    return min(current - 1, retry_tokens)
+
+
+def _call_anthropic(config: LLMConfig, prompt: str, options: LLMCallOptions | None = None) -> str:
     """使用原生 urllib 调用 (Anthropic 原生接口)"""
+    options = options or LLMCallOptions()
     headers = {
         "Content-Type": "application/json",
         "x-api-key": config.api_key,
@@ -322,7 +401,7 @@ def _call_anthropic(config: LLMConfig, prompt: str) -> str:
     }
     data = {
         "model": config.model_name,
-        "max_tokens": 4096,
+        "max_tokens": options.max_tokens or 4096,
         "messages": [{"role": "user", "content": prompt}]
     }
 
@@ -364,14 +443,18 @@ def _call_anthropic(config: LLMConfig, prompt: str) -> str:
         raise Exception(f"UNKNOWN_ERROR::{str(e)}")
 
 
-def _call_with_requests(config: LLMConfig, prompt: str) -> str:
+def _call_with_requests(config: LLMConfig, prompt: str, options: LLMCallOptions | None = None) -> str:
     """根据 api_format 分发到对应的调用实现"""
     if config.api_format == "anthropic":
-        return _call_anthropic(config, prompt)
-    return _call_openai(config, prompt)
+        return _call_anthropic(config, prompt, options)
+    return _call_openai(config, prompt, options)
 
 
-async def call_llm(prompt: str, mode: LLMMode = LLMMode.NORMAL) -> str:
+async def call_llm(
+    prompt: str,
+    mode: LLMMode = LLMMode.NORMAL,
+    call_options: LLMCallOptions | None = None,
+) -> str:
     """
     基础 LLM 调用，自动控制并发
     使用 urllib 直接调用 OpenAI 兼容接口
@@ -381,7 +464,7 @@ async def call_llm(prompt: str, mode: LLMMode = LLMMode.NORMAL) -> str:
     
     try:
         async with semaphore:
-            result = await asyncio.to_thread(_call_with_requests, config, prompt)
+            result = await asyncio.to_thread(_call_with_requests, config, prompt, call_options)
     except Exception as exc:
         failure = classify_llm_error(str(exc), base_url=config.base_url)
         if failure.is_config_required:
@@ -395,7 +478,8 @@ async def call_llm(prompt: str, mode: LLMMode = LLMMode.NORMAL) -> str:
 async def call_llm_json(
     prompt: str,
     mode: LLMMode = LLMMode.NORMAL,
-    max_retries: int | None = None
+    max_retries: int | None = None,
+    call_options: LLMCallOptions | None = None,
 ) -> dict:
     """调用 LLM 并解析为 JSON，带重试"""
     if max_retries is None:
@@ -403,7 +487,7 @@ async def call_llm_json(
     
     last_error: ParseError | None = None
     for attempt in range(max_retries + 1):
-        response = await call_llm(prompt, mode)
+        response = await call_llm(prompt, mode, call_options)
         try:
             return parse_json(response)
         except ParseError as e:
@@ -420,19 +504,33 @@ async def call_llm_with_template(
     template_path: Path | str,
     infos: dict,
     mode: LLMMode = LLMMode.NORMAL,
-    max_retries: int | None = None
+    max_retries: int | None = None,
+    call_options: LLMCallOptions | None = None,
 ) -> dict:
     """使用模板调用 LLM"""
     template = load_template(template_path)
     prompt = build_prompt(template, infos)
-    return await call_llm_json(prompt, mode, max_retries)
+    return await call_llm_json(prompt, mode, max_retries, call_options)
+
+
+async def call_llm_text_with_template(
+    template_path: Path | str,
+    infos: dict,
+    mode: LLMMode = LLMMode.NORMAL,
+    call_options: LLMCallOptions | None = None,
+) -> str:
+    """使用模板调用 LLM，返回原始文本。"""
+    template = load_template(template_path)
+    prompt = build_prompt(template, infos)
+    return await call_llm(prompt, mode, call_options)
 
 
 async def call_llm_with_task_name(
     task_name: str,
     template_path: Path | str,
     infos: dict,
-    max_retries: int | None = None
+    max_retries: int | None = None,
+    call_options: LLMCallOptions | None = None,
 ) -> dict:
     """
     根据任务名称自动选择 LLM 模式并调用
@@ -448,7 +546,18 @@ async def call_llm_with_task_name(
     """
     mode = get_task_mode(task_name)
     
-    return await call_llm_with_template(template_path, infos, mode, max_retries)
+    return await call_llm_with_template(template_path, infos, mode, max_retries, call_options)
+
+
+async def call_llm_text_with_task_name(
+    task_name: str,
+    template_path: Path | str,
+    infos: dict,
+    call_options: LLMCallOptions | None = None,
+) -> str:
+    """根据任务名称自动选择 LLM 模式并调用，返回原始文本。"""
+    mode = get_task_mode(task_name)
+    return await call_llm_text_with_template(template_path, infos, mode, call_options)
 
 
 def test_connectivity(mode: LLMMode = LLMMode.NORMAL, config: Optional[LLMConfig] = None) -> tuple[bool, str]:

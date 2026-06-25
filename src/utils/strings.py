@@ -29,5 +29,6 @@ def intentify_prompt_infos(infos: dict) -> dict:
         processed["general_action_infos"] = to_json_str_with_intent(processed["general_action_infos"])
     if "expanded_info" in processed:
         processed["expanded_info"] = to_json_str_with_intent(processed["expanded_info"])
+    if "decision_plan" in processed and not isinstance(processed["decision_plan"], str):
+        processed["decision_plan"] = to_json_str_with_intent(processed["decision_plan"])
     return processed
-

@@ -6,16 +6,50 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING
 import asyncio
+import os
 
 from src.classes.core.world import World
 from src.classes.event import Event, NULL_EVENT
-from src.utils.llm import call_llm_with_task_name
+from src.utils.llm import LLMCallOptions, call_llm_text_with_task_name, call_llm_with_task_name
 from src.classes.typings import ACTION_NAME_PARAMS_PAIRS
 from src.classes.actions import get_action_infos_str
 from src.utils.config import CONFIG
 
 if TYPE_CHECKING:
     from src.classes.core.avatar import Avatar
+
+
+_TRUE_VALUES = {"1", "true", "yes", "on"}
+
+
+def _env_bool(name: str, default: bool = False) -> bool:
+    value = os.environ.get(name)
+    if value is None:
+        return default
+    return value.strip().lower() in _TRUE_VALUES
+
+
+def _env_int(name: str, default: int) -> int:
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    try:
+        return int(raw.strip())
+    except ValueError:
+        return default
+
+
+def _avatar_payload(payload: object, avatar_name: str) -> object:
+    if isinstance(payload, dict) and avatar_name in payload:
+        return payload[avatar_name]
+    return payload
+
+
+def _limit_text(value: object, max_chars: int) -> str:
+    text = str(value or "").strip()
+    if len(text) <= max_chars:
+        return text
+    return text[:max_chars] + "..."
 
 class AI(ABC):
     """
@@ -72,8 +106,41 @@ class LLMAI(AI):
                 "general_action_infos": general_action_infos,
                 "player_command": "",
             }
-            template_path = CONFIG.paths.templates / "ai.txt"
-            res = await call_llm_with_task_name("action_decision", template_path, info)
+            if _env_bool("CWS_TWO_PHASE_ACTION_DECISION"):
+                reasoning = await call_llm_text_with_task_name(
+                    "action_reasoning",
+                    CONFIG.paths.templates / "ai_reasoning.txt",
+                    info,
+                    call_options=LLMCallOptions(
+                        enable_thinking=True,
+                        max_tokens=_env_int("CWS_ACTION_REASONING_MAX_TOKENS", 768),
+                        system_prompt=(
+                            "Use thinking to analyze the character decision. "
+                            "Return a concise final decision plan."
+                        ),
+                    ),
+                )
+                command_info = dict(info)
+                command_info["decision_plan"] = _limit_text(
+                    _avatar_payload(reasoning, avatar.name),
+                    _env_int("CWS_ACTION_REASONING_PLAN_MAX_CHARS", 3000),
+                )
+                res = await call_llm_with_task_name(
+                    "action_command",
+                    CONFIG.paths.templates / "ai_command.txt",
+                    command_info,
+                    call_options=LLMCallOptions(
+                        enable_thinking=False,
+                        max_tokens=_env_int("CWS_ACTION_COMMAND_MAX_TOKENS", 256),
+                        system_prompt=(
+                            "Output only one valid JSON object. "
+                            "No thinking process, no markdown, no explanation outside JSON."
+                        ),
+                    ),
+                )
+            else:
+                template_path = CONFIG.paths.templates / "ai.txt"
+                res = await call_llm_with_task_name("action_decision", template_path, info)
             return avatar, res
 
         # 直接并发所有任务

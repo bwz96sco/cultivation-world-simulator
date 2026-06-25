@@ -257,6 +257,41 @@ class TestLLMAIDecide:
         _, _, infos = mock_llm.await_args.args
         assert infos["player_command"] == ""
 
+    @pytest.mark.asyncio
+    async def test_decide_two_phase_uses_reasoning_then_command(self, mock_world, test_avatar, monkeypatch):
+        """Two-phase mode should use thinking for planning and strict JSON for commands."""
+        monkeypatch.setenv("CWS_TWO_PHASE_ACTION_DECISION", "1")
+        reasoning_response = "I should train carefully. Preferred action: cultivate with empty params."
+        command_response = {
+            test_avatar.name: {
+                "action_name_params_pairs": [["cultivate", {}]],
+                "avatar_thinking": "I will train carefully.",
+                "short_term_objective": "Grow stronger",
+                "current_emotion": "emotion_calm",
+            }
+        }
+
+        ai = LLMAI()
+        with patch("src.classes.ai.call_llm_text_with_task_name", new_callable=AsyncMock) as mock_reasoning, \
+             patch("src.classes.ai.call_llm_with_task_name", new_callable=AsyncMock) as mock_command:
+            mock_reasoning.return_value = reasoning_response
+            mock_command.return_value = command_response
+            results = await ai._decide(mock_world, [test_avatar])
+
+        assert test_avatar in results
+        assert mock_reasoning.await_count == 1
+        assert mock_command.await_count == 1
+
+        reasoning_call = mock_reasoning.await_args_list[0]
+        command_call = mock_command.await_args_list[0]
+        assert reasoning_call.args[0] == "action_reasoning"
+        assert reasoning_call.kwargs["call_options"].enable_thinking is True
+        assert command_call.args[0] == "action_command"
+        assert command_call.kwargs["call_options"].enable_thinking is False
+
+        command_infos = command_call.args[2]
+        assert command_infos["decision_plan"] == reasoning_response
+
 
 class TestLLMAIEmotionUpdate:
     """Tests for emotion update logic in LLMAI._decide."""

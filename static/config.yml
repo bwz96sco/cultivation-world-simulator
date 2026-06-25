@@ -8,6 +8,8 @@ resources:
 llm:
   default_modes:
     action_decision: "normal"
+    action_reasoning: "normal"
+    action_command: "normal"
     long_term_objective: "normal"
     nickname: "normal"
     single_choice: "normal"
